@@ -415,35 +415,37 @@ async function decBlob(f,pw){
   return new Blob([acc].concat(parts));
 }
 async function backupRun(only){
-  var note=$('#note'),mn=$('#menu');if(mn)mn.hidden=true;skipLock=Date.now()+600000;
+  var note=$('#note'),mn=$('#menu');if(mn)mn.hidden=true;skipLock=Date.now()+900000;
   var folders=await rq((await st('folders')).getAll());
   if(typeof only==='number')folders=folders.filter(function(f){return f.id===only});
   if(!folders.length){note.textContent='Nothing to back up yet.';return}
-  if(!window.JSZip)throw new Error('ZIP tool did not load, check your connection');
   var pw=prompt('Set a password to protect this backup. Remember it, it cannot be recovered. Leave empty for no password.');
   if(pw===null)return;
   if(pw&&!(window.crypto&&crypto.subtle)){note.textContent='Password protection needs a secure (https) page.';return}
-  var LIM=80*1048576,parts=[],cur=null;
+  var items=[],total=0;
   for(var k=0;k<folders.length;k++){
-    var imgs=await rq((await st('images')).index('f').getAll(folders[k].id)),sz=0;
-    imgs.forEach(function(im){sz+=im.blob.size});
-    if(!cur||(cur.size+sz>LIM&&cur.fl.length)){cur={fl:[],size:0};parts.push(cur)}
-    cur.fl.push({f:folders[k],imgs:imgs});cur.size+=sz;
+    var dir=folders[k].name.replace(/[\\/]/g,'-');
+    var imgs=await rq((await st('images')).index('f').getAll(folders[k].id));
+    imgs.forEach(function(im,i){items.push({name:dir+'/'+String(i+1).padStart(5,'0')+'_'+im.name,blob:im.blob});total+=im.blob.size});
   }
-  var date=new Date().toISOString().slice(0,10),tag=typeof only==='number'?'-'+folders[0].name.replace(/[^\\w-]+/g,'_'):'';
-  for(var p=0;p<parts.length;p++){
-    var pt=parts[p];
-    if(pt.size>314572800&&!confirm('Part '+(p+1)+' is about '+Math.round(pt.size/1048576)+' MB and may be heavy for your phone. Continue?'))return;
-    var zip=new JSZip(),last=-1;
-    pt.fl.forEach(function(x){var d=zip.folder(x.f.name.replace(/[\\/]/g,'-'));x.imgs.forEach(function(im,i){d.file(String(i+1).padStart(5,'0')+'_'+im.name,im.blob)})});
-    var blob=await zip.generateAsync({type:'blob',compression:'STORE'},function(m){var r=Math.floor(m.percent/2)*2;if(r!==last){last=r;note.textContent='Part '+(p+1)+' of '+parts.length+': '+r+'%'}});
-    zip=null;
-    if(pw){note.textContent='Encrypting part '+(p+1)+'\u2026';blob=await encBlob(blob,pw)}
-    var nm='msr-backup-'+date+tag+(parts.length>1?'-part'+(p+1)+'of'+parts.length:'')+(pw?'.msr':'.zip');
-    await saveStep(note,blob,nm,p+1,parts.length);
-    blob=null;
+  if(!items.length){note.textContent='No photos to back up.';return}
+  if(items.length>60000||total>3.9e9)throw new Error('too big for one file ('+Math.round(total/1048576)+' MB, the limit is about 4000 MB)');
+  var tick=function(){return new Promise(function(r){setTimeout(r,0)})};
+  for(var i=0;i<items.length;i++){
+    var buf=await items[i].blob.arrayBuffer();
+    items[i].crc=crcMain(new Uint8Array(buf));buf=null;
+    if(i%6===0){note.textContent='Preparing your backup: '+Math.round((i+1)/items.length*100)+'%';await tick()}
   }
-  note.textContent='Backup finished: '+parts.length+' file'+(parts.length>1?'s':'')+' saved to your Downloads folder. If a file is missing, tap Allow on the downloads prompt and run the backup again.';
+  var blob=buildZip(items);
+  if(pw)blob=await encBlob2(blob,pw,function(p){note.textContent='Encrypting: '+Math.round(p*100)+'%'});
+  var nm='msr-backup-'+new Date().toISOString().slice(0,10)+(typeof only==='number'?'-'+folders[0].name.replace(/[^\w-]+/g,'_'):'')+(pw?'.msr':'.zip');
+  var mb=Math.round(blob.size/1048576);
+  note.textContent='Saving '+nm+' ('+mb+' MB) to your phone\u2026';
+  var u=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=u;a.download=nm;a.style.display='none';document.body.appendChild(a);a.click();
+  setTimeout(function(){a.remove()},1000);
+  setTimeout(function(){URL.revokeObjectURL(u)},600000);
+  note.textContent='Backup saved as one file: '+nm+' ('+mb+' MB, '+folders.length+' folder'+(folders.length>1?'s':'')+'). Look in your Downloads folder.';
 }
 function saveStep(note,blob,nm,k,n){
   return new Promise(function(res){
