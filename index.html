@@ -209,12 +209,12 @@ function renderDrawer(){
   function chips(k,o){return '<div class="chips">'+o.map(function(x){return '<button class="chip'+(SET[k]===x[0]?' on':'')+'" data-k="'+k+'" data-v="'+x[0]+'">'+x[1]+'</button>'}).join('')+'</div>'}
   var sw='<div class="chips">'+Object.keys(ACC).map(function(k){return '<button class="sw'+(SET.acc===k?' on':'')+'" data-k="acc" data-v="'+k+'" style="background:'+ACC[k].d+'" aria-label="'+ACC[k].n+'"></button>'}).join('')+'</div>';
   $('#dr').innerHTML='<div class="dp"><div class="dh"><b>Menu</b><button class="ghost" id="dx">Close</button></div>'+
-    '<h3>Folders</h3><div class="chips" id="grp"></div><div class="acts" style="margin-top:10px"><button data-a="addname">Add a name</button><button data-a="editnames">'+(editG?'Done':'Hide a name')+'</button><button data-a="resetnames">Reset</button></div>'+
     '<h3>Sort folders</h3>'+chips('sort',[['new','Newest'],['old','Oldest'],['az','A to Z'],['za','Z to A'],['most','Most photos'],['few','Fewest photos'],['rand','Random']])+
     '<h3>Picks for you</h3><div class="acts"><button data-a="best">Best three</button><button data-a="day">Folder of the day</button></div>'+
     '<h3>Surprise me</h3><div class="acts"><button data-a="forgot">Forgotten folder</button><button data-a="photo">Random photo</button><button data-a="mix">Surprise mix</button></div>'+
     '<h3>Look</h3><p class="lab">Theme</p>'+chips('theme',[['auto','Auto'],['light','Light'],['dark','Dark']])+'<p class="lab">Accent colour</p>'+sw+
-    '<p class="lab">Folder layout</p>'+chips('fl',[['grid','Grid'],['big','Large'],['list','List']])+'<p class="lab">Photo size</p>'+chips('pg',[['s','Small'],['m','Medium'],['l','Large']])+'</div>';
+    '<p class="lab">Folder layout</p>'+chips('fl',[['grid','Grid'],['big','Large'],['list','List']])+'<p class="lab">Photo size</p>'+chips('pg',[['s','Small'],['m','Medium'],['l','Large']])+
+    '<h3>Folders</h3><div class="chips" id="grp"></div><div class="acts" style="margin-top:10px"><button data-a="addname">Add a name</button><button data-a="editnames">'+(editG?'Done':'Hide a name')+'</button><button data-a="resetnames">Reset</button></div></div>';
   fillGroups();
 }
 $('#dr').onclick=function(e){
@@ -290,15 +290,43 @@ function lsGet(k,d){try{return JSON.parse(localStorage.getItem(k)||'')}catch(e){
 function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
 function cap(t){return t.charAt(0).toUpperCase()+t.slice(1)}
 function toks(n){return (n.toLowerCase().match(/\p{L}+/gu)||[]).filter(function(t){return t.length>=3})}
-function groupsOf(fl){
-  var ign=lsGet('msr_ign',[]),forced=lsGet('msr_names',[]),map={};
-  fl.forEach(function(f){var seen={};toks(f.name).forEach(function(t){if(seen[t])return;seen[t]=1;(map[t]=map[t]||[]).push(f)})});
+function title(t){return t.split(' ').map(cap).join(' ')}
+function segsOf(name){
   var out=[];
-  Object.keys(map).forEach(function(t){
-    if(ign.indexOf(t)>-1)return;
-    var fz=forced.indexOf(t)>-1;
-    if(!fz&&(GSTOP.indexOf(t)>-1||map[t].length<2||(fl.length>=6&&map[t].length>fl.length*0.6)))return;
-    out.push({t:t,fl:map[t]});
+  name.toLowerCase().split(/[^\p{L}\s_.\-]+/u).forEach(function(ch){
+    var cur=[];
+    (ch.match(/\p{L}+/gu)||[]).forEach(function(w){
+      if(w.length<3||GSTOP.indexOf(w)>-1){if(cur.length)out.push(cur);cur=[]}else cur.push(w);
+    });
+    if(cur.length)out.push(cur);
+  });
+  return out;
+}
+function phrasesOf(name){
+  var set={};
+  segsOf(name).forEach(function(sg){for(var n=1;n<=3;n++)for(var i=0;i+n<=sg.length;i++)set[sg.slice(i,i+n).join(' ')]=n});
+  return Object.keys(set);
+}
+function groupsOf(fl){
+  var ign=lsGet('msr_ign',[]),forced=lsGet('msr_names',[]),ph={};
+  fl.forEach(function(f){phrasesOf(f.name).forEach(function(k){(ph[k]=ph[k]||[]).push(f)})});
+  var isF=function(k){return forced.indexOf(k)>-1},w=function(k){return k.split(' ').length};
+  var cand=Object.keys(ph).filter(function(k){
+    if(ign.indexOf(k)>-1)return false;
+    if(isF(k))return true;
+    if(ph[k].length<2)return false;
+    if(fl.length>=6&&ph[k].length>fl.length*0.6)return false;
+    return true;
+  });
+  cand.sort(function(a,b){
+    return (isF(b)?1:0)-(isF(a)?1:0)||Math.min(w(b),2)-Math.min(w(a),2)||ph[b].length-ph[a].length||w(b)-w(a)||a.localeCompare(b);
+  });
+  var used={},out=[];
+  cand.forEach(function(k){
+    var mem=ph[k].filter(function(f){return !used[f.id]});
+    if(mem.length<(isF(k)?1:2))return;
+    mem.forEach(function(f){used[f.id]=1});
+    out.push({t:k,fl:mem});
   });
   out.sort(function(a,b){return b.fl.length-a.fl.length||a.t.localeCompare(b.t)});
   return out;
@@ -307,14 +335,14 @@ async function fillGroups(){
   var el=$('#grp');if(!el)return;
   var fl=await rq((await st('folders')).getAll()),g=groupsOf(fl),h='';
   if(groupFilter)h+='<button class="chip on" data-a="allf">All folders</button>';
-  h+=g.map(function(x){return '<button class="chip'+(groupFilter===x.t?' on':'')+'" data-g="'+esc(x.t)+'">'+(editG?'\u2715 ':'')+esc(cap(x.t))+' \u00b7 '+x.fl.length+'</button>'}).join('');
+  h+=g.map(function(x){return '<button class="chip'+(groupFilter===x.t?' on':'')+'" data-g="'+esc(x.t)+'">'+(editG?'\u2715 ':'')+esc(title(x.t))+' \u00b7 '+x.fl.length+'</button>'}).join('');
   if(!g.length)h+='<span class="lab">No shared names yet. Folders that share a name, like hinata or tsunade, are collected here automatically.</span>';
   el.innerHTML=h;
 }
 function ignoreName(t){var i=lsGet('msr_ign',[]);if(i.indexOf(t)<0)i.push(t);lsSet('msr_ign',i);lsSet('msr_names',lsGet('msr_names',[]).filter(function(x){return x!==t}))}
 function addName(){
-  var n=prompt('Type a name to collect folders by, for example hinata');if(!n)return;
-  var t=(n.toLowerCase().match(/\p{L}+/u)||[])[0];if(!t)return;
+  var n=prompt('Type the full name to collect folders by, for example arnold key');if(!n)return;
+  var t=(n.toLowerCase().match(/\p{L}+/gu)||[]).join(' ');if(!t)return;
   var f=lsGet('msr_names',[]);if(f.indexOf(t)<0)f.push(t);
   lsSet('msr_names',f);lsSet('msr_ign',lsGet('msr_ign',[]).filter(function(x){return x!==t}));fillGroups();
 }
@@ -325,10 +353,13 @@ function clearGroup(){if(groupFilter&&history.state&&history.state.v==='g'){hist
 /* ---------- library ---------- */
 async function showLibrary(note){
   inF=false;freeUrls();
-  var folders=sortFolders(await rq((await st('folders')).getAll()));
-  if(groupFilter)folders=folders.filter(function(f){return toks(f.name).indexOf(groupFilter)>-1});
+  var allF=await rq((await st('folders')).getAll()),folders=sortFolders(allF);
+  if(groupFilter){
+    var gm=groupsOf(allF).filter(function(g){return g.t===groupFilter})[0];
+    if(gm){var gid={};gm.fl.forEach(function(f){gid[f.id]=1});folders=folders.filter(function(f){return gid[f.id]})}else groupFilter=null;
+  }
   order=folders.map(function(f){return f.id});
-  var html='<div class="top"><div class="brand"><button id="burger" class="burger ghost" aria-label="Menu"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button><img class="lg" src="'+LOGOURI+'" alt=""><h1>msr</h1></div><div class="row" style="gap:8px;flex-wrap:nowrap"><button id="shf" class="plus ghost" aria-label="Open a random folder"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg></button><button id="plus" class="plus" aria-label="Add">+</button></div></div><p class="sub">Private. Not shown in your gallery.</p>'+(groupFilter?'<div class="gchip"><b>'+esc(cap(groupFilter))+'</b><span>'+folders.length+' folder'+(folders.length===1?'':'s')+'</span><button class="ghost" id="gx">All folders</button></div>':'')+
+  var html='<div class="top"><div class="brand"><button id="burger" class="burger ghost" aria-label="Menu"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button><img class="lg" src="'+LOGOURI+'" alt=""><h1>msr</h1></div><div class="row" style="gap:8px;flex-wrap:nowrap"><button id="shf" class="plus ghost" aria-label="Open a random folder"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg></button><button id="plus" class="plus" aria-label="Add">+</button></div></div><p class="sub">Private. Not shown in your gallery.</p>'+(groupFilter?'<div class="gchip"><b>'+esc(title(groupFilter))+'</b><span>'+folders.length+' folder'+(folders.length===1?'':'s')+'</span><button class="ghost" id="gx">All folders</button></div>':'')+
     '<div id="menu" class="menu" hidden><label>ZIP files<input id="file" class="pi" type="file" multiple></label><label>Photos<input id="imgs" class="pi" type="file" accept="image/*" multiple></label><label>Folder<input id="dir" class="pi" type="file" webkitdirectory multiple></label><div class="mi" id="bkb">Back up to phone</div><label>Restore backup<input id="rst" class="pi" type="file" multiple></label><div class="mi" id="acb"></div><div class="mi" id="lkb"></div></div><div class="msg" id="note">'+esc(note||'')+'</div>';
   if(!folders.length){html+='<div class="empty">Tap + to add a ZIP, photos, or a whole folder.</div>'}
   else{html+='<div class="grid">'+folders.map(function(f){return '<div class="fold" data-id="'+f.id+'" tabindex="0" role="button"><img class="cv" data-cv="'+f.id+'" alt=""><div class="in"><b>'+esc(f.name)+'</b><span>'+f.count+' photos</span></div></div>'}).join('')+'</div>'}
